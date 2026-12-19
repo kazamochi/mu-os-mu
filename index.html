@@ -16,7 +16,10 @@
       遮断される画面があるため）。速度は fetch 実測→遮断時は資源読み込み計測の
       制限モード、ワープは短い接続コード（8文字）＋QRを最初から表示し、
       接続の取り次ぎだけ PeerJS 公開サーバーを使う WebRTC 直接接続
-      （ファイルはサーバーを通らない）。仲介が使えない画面向けに、
+       （ファイルはサーバーを通らない）。QRの中身は公開版URL＋接続コード
+      （#warp=CODE）で、スマホの標準カメラで読むと受け取る画面が開いて
+      自動でつながる。カメラがない相手は8文字コード入力でつながり、
+      接続後は双方向に送受信できる。仲介が使えない画面向けに、
       SDPを圧縮した長いコードを手で渡す予備方式も残す。
       Walzerスタジオは統合版DAWの移植版（assets/walzer/：本物WASMエンジン同梱、
       ウィンドウ内iframeで再生）。楽器サンプルと解析モデルだけネット取得で、
@@ -146,11 +149,16 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
      ムーOS本体の中で直接動かす。
    - 速度: まず fetch で実測。遮断されていたら、資源読み込み時間と
      Resource Timing の実転送量で下り・遅延を測る制限モードに切り替える。
-   - ワープ: 短い接続コード（8文字）＋QRを最初から表示。接続の取り次ぎ
-     だけ PeerJS 公開サーバーを使い、ファイルは WebRTC で端末同士が直接
-     送る（サーバーを通らない）。仲介が使えない画面向けに、SDPを圧縮した
-     長いコードを手で渡す予備方式も残す。QR表示は qrcode-generator、
-     カメラ読み取りは BarcodeDetector（なければ jsQR）。 */
+   - ワープ: 短い接続コード（8文字）＋QRを最初から表示。QRの中身は
+     公開版URL＋接続コード（#warp=CODE）で、スマホの標準カメラで読むと
+     受け取る画面が開いて自動でつながる（ただの文字列だと標準カメラでは
+     何も起きないため）。カメラがない相手は8文字コード入力でつながり、
+     接続後は双方向に送受信できる。接続の取り次ぎだけ PeerJS 公開
+     サーバーを使い、ファイルは WebRTC で端末同士が直接送る（サーバーを
+     通らない）。仲介が使えない画面向けに、SDPを圧縮した長いコードを
+     手で渡す予備方式も残す。QR表示は qrcode-generator、読み取りは
+     BarcodeDetector（なければ jsQR）。カメラが使えない画面向けに
+     QR画像ファイルからの読み取りも付ける。 */
 (function () {
   function el(html) { var d = document.createElement("div"); d.innerHTML = html; return d.firstElementChild; }
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
@@ -447,9 +455,42 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   }
   function normalizeCode(t) {
     var s = String(t || "").trim().toUpperCase();
+    var m = s.match(/[#?&]WARP=([A-HJKMNP-Z2-9-]{8,9})/);
+    if (m) s = m[1];
     if (s.indexOf("MUW2:") === 0 || s.indexOf("MUW2.") === 0) s = s.slice(5);
     return s.replace(/[-\s]/g, "");
   }
+  /* QRの中身はURLにする。ただの文字列（MUW2:…）だとスマホの標準カメラで
+     読んでも何も起きず「QRが使えない」になるため。公開版（GitHub Pages）
+     で開いているときはそのURL、それ以外の画面（Muse内・ローカルファイル等）
+     では公開版URLを指す。どちらでも接続コードで相手とつながる。 */
+  var WARP_PUBLIC_URL = "https://kazamochi.github.io/mu-os-mu/";
+  function warpJoinUrl(code) {
+    var base = WARP_PUBLIC_URL;
+    try {
+      var h = location.hostname || "";
+      if ((location.protocol === "https:" || location.protocol === "http:") &&
+          (/(^|\.)github\.io$/.test(h) || h === "localhost" || h === "127.0.0.1"))
+        base = location.origin + location.pathname;
+    } catch (e) {}
+    return base + "#warp=" + normalizeCode(code);
+  }
+  /* QRのURL（#warp=CODE）で開かれたら、ワープシェアを自動で開いてつなぐ */
+  try {
+    var joinFromHash = normalizeCode(location.hash || "");
+    if (codeValid(joinFromHash)) {
+      window.__muWarpJoin = joinFromHash;
+      try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
+      var joinTries = 0;
+      var joinTimer = setInterval(function () {
+        joinTries++;
+        if (document.querySelector(".mun-warp")) { clearInterval(joinTimer); return; }
+        var btn = document.querySelector('[aria-label="ワープシェアを開く"]');
+        if (btn) { clearInterval(joinTimer); btn.click(); }
+        else if (joinTries > 50) clearInterval(joinTimer);
+      }, 300);
+    }
+  } catch (e) {}
   function codeValid(c) { return /^[A-HJKMNP-Z2-9]{8}$/.test(c); }
   function formatCode(c) { return c.slice(0, 4) + "-" + c.slice(4); }
   function peerIdForCode(c) { return "muwarp-" + c.toLowerCase(); }
@@ -466,17 +507,17 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
 
   function mountWarp(root) {
     if (!root) return function () {};
-    var dead = false, pc = null, dc = null, role = "send", files = [], blobUrls = [], ackWaiters = {}, scanStop = null;
+    var dead = false, pc = null, dc = null, role = window.__muWarpJoin ? "recv" : "send", files = [], blobUrls = [], ackWaiters = {}, scanStop = null;
     var sig = null, sigHb = null, remoteId = null, pendingCandidates = [], remoteDescSet = false;
     var connected = false, gen = 0, sendBtnRef = null, codeElRef = null, qrElRef = null, connectTimer = null;
     root.innerHTML = "";
     var box = el('<div class="mun mun-warp">' +
       '<div class="mun-head"><div class="mun-badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h12M12.5 3.5L16 7l-3.5 3.5"/><path d="M20 17H8M11.5 13.5L8 17l3.5 3.5"/></svg></div>' +
       '<div><h2>ワープシェア</h2>' +
-      '<p class="sub">短い接続コードかQRコードを相手に渡すだけで、端末同士を直接つないでファイルを送ります。接続の取り次ぎにだけPeerJSの公開サーバーを使い、ファイルはサーバーを通りません。相手も同じワープシェアを開いてください。</p></div></div>' +
+      '<p class="sub">短い接続コードかQRコードを相手に渡すだけで、端末同士を直接つなぎます。つながった後は、どちらからでもファイルを送受信できます。カメラがなくても8文字コードの入力でつながります。接続の取り次ぎにだけPeerJSの公開サーバーを使い、ファイルはサーバーを通りません。</p></div></div>' +
       '<div class="card"><div class="seg">' +
-      '<button type="button" data-role="send" class="on">ファイルを送る</button>' +
-      '<button type="button" data-role="recv">ファイルを受け取る</button>' +
+      '<button type="button" data-role="send" class="on">コードを出して待つ</button>' +
+      '<button type="button" data-role="recv">コードを入れてつなぐ</button>' +
       '</div><div class="row" style="margin-top:10px">' +
       '<button type="button" data-act="reset">最初からやり直す</button>' +
       '</div><div class="statuspill" data-pill><span class="dot"></span><div class="status" data-status></div></div>' +
@@ -577,7 +618,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       pc.onconnectionstatechange = function () {
         if (dead || pc !== mine) return;
         var s = mine.connectionState;
-        if (s === "connected") setStatus("つながりました。" + (role === "send" ? "「送信する」を押してください。" : "相手が送るのを待っています。"), "ok");
+        if (s === "connected") setStatus("つながりました。どちらからでもファイルを送れます。", "ok");
         else if (s === "connecting") setStatus("つないでいます…");
         else if (s === "failed") setStatus("直接つながりませんでした。ネットワーク（NAT）の組み合わせによっては接続できないことがあります。同じWi-Fiで試すか、最初からやり直してください。", "err");
         else if (s === "disconnected") setStatus("接続が切れました。", "err");
@@ -613,12 +654,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     function onDcOpen() {
       connected = true;
       if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
-      if (role === "send") {
-        if (sendBtnRef) sendBtnRef.disabled = false;
-        setStatus("つながりました。「送信する」を押してください。", "ok");
-      } else {
-        setStatus("つながりました。相手が送るのを待っています。", "ok");
-      }
+      if (sendBtnRef) sendBtnRef.disabled = false;
+      setStatus("つながりました。どちらからでもファイルを送れます。届いたファイルは下の「受け取ったファイル」から保存できます。", "ok");
     }
     function wireChannel(ch) {
       dc = ch; dc.binaryType = "arraybuffer";
@@ -710,9 +747,68 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         startScan(btn, scanBox, onText);
       });
     }
+    /* カメラがない・使えない画面向け: QRの画像ファイル（スクリーンショット等）から読み取る */
+    async function decodeQrImage(file) {
+      var bmp = null;
+      try { bmp = await createImageBitmap(file); } catch (e) {}
+      if (!bmp) {
+        bmp = await new Promise(function (resolve, reject) {
+          var url = URL.createObjectURL(file), im = new Image();
+          im.onload = function () { URL.revokeObjectURL(url); resolve(im); };
+          im.onerror = function () { URL.revokeObjectURL(url); reject(new Error("image load failed")); };
+          im.src = url;
+        });
+      }
+      var w = bmp.width, h = bmp.height;
+      if (!w || !h) return null;
+      try {
+        if (typeof BarcodeDetector !== "undefined") {
+          var det = new BarcodeDetector({ formats: ["qr_code"] });
+          var codes = await det.detect(bmp);
+          if (codes && codes.length) return codes[0].rawValue;
+        }
+      } catch (e) {}
+      if (typeof jsQR === "undefined") return null;
+      var scales = [1, 0.5, 2];
+      for (var i = 0; i < scales.length; i++) {
+        var sc = Math.min(scales[i], 2000 / Math.max(w, h));
+        var ow = Math.max(1, Math.round(w * sc)), oh = Math.max(1, Math.round(h * sc));
+        var canvas = document.createElement("canvas");
+        canvas.width = ow; canvas.height = oh;
+        var cx = canvas.getContext("2d", { willReadFrequently: true });
+        cx.drawImage(bmp, 0, 0, ow, oh);
+        var img = cx.getImageData(0, 0, ow, oh);
+        var res = jsQR(img.data, ow, oh, { inversionAttempts: "attemptBoth" });
+        if (res) return res.data;
+      }
+      return null;
+    }
+    function wireImageScanner(btn, onText) {
+      if (!btn || !btn.parentNode) return;
+      var input = document.createElement("input");
+      input.type = "file"; input.accept = "image/*"; input.hidden = true;
+      input.setAttribute("aria-label", "QRコードの画像を選ぶ");
+      var b = el('<button type="button">QR画像から読み取る</button>');
+      btn.parentNode.insertBefore(b, btn.nextSibling);
+      btn.parentNode.appendChild(input);
+      b.addEventListener("click", function () { input.click(); });
+      input.addEventListener("change", async function () {
+        var f = input.files && input.files[0];
+        input.value = "";
+        if (!f) return;
+        try {
+          var text = await decodeQrImage(f);
+          if (!text) { setStatus("画像からQRコードを読み取れませんでした。8文字コードを入力してください。", "err"); return; }
+          var err = onText(String(text));
+          if (err) setStatus(err, "err");
+        } catch (e) {
+          setStatus("画像を読み取れませんでした。8文字コードを入力してください。", "err");
+        }
+      });
+    }
     async function startScan(btn, scanBox, onText) {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setStatus("この画面ではカメラを使えません。コードを入力・貼り付けしてください。", "err");
+        setStatus("この画面ではカメラを使えません。8文字コードを入力するか、「QR画像から読み取る」でQRの画像を選んでください。", "err");
         return;
       }
       scanBox.hidden = false;
@@ -740,7 +836,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         });
       } catch (e) {
         stop();
-        setStatus("カメラを使えませんでした（" + (e.name || e.message || e) + "）。カメラの許可を確認するか、コードを入力・貼り付けしてください。", "err");
+        setStatus("カメラを使えませんでした（" + (e.name || e.message || e) + "）。カメラの許可を確認するか、8文字コードの入力・「QR画像から読み取る」を使ってください。", "err");
         return;
       }
       if (stopped || dead) { stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} }); return; }
@@ -759,12 +855,13 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
             if (codes && codes.length) text = codes[0].rawValue;
           } else if (typeof jsQR !== "undefined" && video.videoWidth) {
             var vw = video.videoWidth, vh = video.videoHeight;
-            var side = Math.floor(Math.min(vw, vh) * 0.92), out = Math.min(side, 1280);
-            canvas.width = out; canvas.height = out;
+            var sc = Math.min(1, 1280 / Math.max(vw, vh));
+            var ow = Math.max(1, Math.round(vw * sc)), oh = Math.max(1, Math.round(vh * sc));
+            canvas.width = ow; canvas.height = oh;
             var cx = canvas.getContext("2d", { willReadFrequently: true });
-            cx.drawImage(video, (vw - side) / 2, (vh - side) / 2, side, side, 0, 0, out, out);
-            var img = cx.getImageData(0, 0, out, out);
-            var res = jsQR(img.data, out, out, { inversionAttempts: "dontInvert" });
+            cx.drawImage(video, 0, 0, ow, oh);
+            var img = cx.getImageData(0, 0, ow, oh);
+            var res = jsQR(img.data, ow, oh, { inversionAttempts: "dontInvert" });
             if (res) text = res.data;
           } else if (typeof jsQR === "undefined") {
             stop();
@@ -789,7 +886,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         if (dead || myGen !== gen) return;
         var code = makeCode();
         if (codeElRef) codeElRef.textContent = code;
-        if (qrElRef) showQr(qrElRef, "MUW2:" + code, "相手は「カメラでQRを読み取る」で読み取れます。タップで大きく表示できます。");
+        if (qrElRef) showQr(qrElRef, warpJoinUrl(code), "スマホのカメラで読み取ると、受け取る画面が開いて自動でつながります。カメラがない相手は8文字コードを入力してください。タップで大きく表示できます。");
         setStatus("接続コードを用意しています…");
         try {
           await sigConnect(peerIdForCode(normalizeCode(code)), myGen, onSigMsgSend);
@@ -800,7 +897,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
           return;
         }
         if (dead || myGen !== gen) return;
-        setStatus("相手にこの接続コードかQRコードを渡してください。相手が入力すると自動でつながります（返事コードは要りません）。");
+        setStatus("相手にこの接続コードかQRコードを渡してください。QRはスマホのカメラで読むだけ、コードは相手が入力すれば自動でつながります（返事コードは要りません）。");
         return;
       }
       setStatus("接続コードを作れませんでした。「作り直す」を押してください。", "err");
@@ -889,6 +986,61 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       }
     }
 
+    /* ファイル選択と送信は両側共通。接続後はどちらからでも送れる（双方向）。
+       受信は wireChannel が両側で受けて「受け取ったファイル」に保存リンクを出す。 */
+    function wireFilePicker(dropEl, fileInput, list) {
+      function showList() {
+        list.innerHTML = files.map(function (f) { return "<li>" + esc(f.name) + "（" + fmtBytes(f.size) + "）</li>"; }).join("");
+      }
+      function setFiles(fl) {
+        files = Array.prototype.slice.call(fl || []);
+        showList();
+        if (files.length)
+          setStatus(connected
+            ? files.length + " 件のファイルを選んでいます。「送信する」を押してください。"
+            : files.length + " 件のファイルを選んでいます。つながったら「送信する」を押してください。");
+      }
+      showList();
+      fileInput.addEventListener("change", function () { setFiles(fileInput.files); });
+      ["dragenter", "dragover"].forEach(function (ev) {
+        dropEl.addEventListener(ev, function (e) { e.preventDefault(); dropEl.classList.add("dragover"); });
+      });
+      ["dragleave", "drop"].forEach(function (ev) {
+        dropEl.addEventListener(ev, function (e) { e.preventDefault(); dropEl.classList.remove("dragover"); });
+      });
+      dropEl.addEventListener("drop", function (e) {
+        if (e.dataTransfer && e.dataTransfer.files.length) setFiles(e.dataTransfer.files);
+      });
+    }
+    async function sendFiles(btn) {
+      if (!dc || dc.readyState !== "open") { setStatus("まだつながっていません。", "err"); return; }
+      if (!files.length) { setStatus("送るファイルを選んでください。", "err"); return; }
+      btn.disabled = true; setRunning(true);
+      try {
+        for (var fi = 0; fi < files.length; fi++) {
+          var f = files[fi], id = "f" + Date.now() + "-" + randToken(6) + "-" + fi;
+          dc.send(JSON.stringify({ kind: "file", id: id, name: f.name, size: f.size, type: f.type }));
+          var off = 0;
+          while (off < f.size) {
+            if (dead || !dc || dc.readyState !== "open") throw new Error("接続が切れました");
+            while (dc.bufferedAmount > 1048576) await sleep(50);
+            var chunk = await f.slice(off, off + 65536).arrayBuffer();
+            dc.send(chunk); off += chunk.byteLength;
+            setBar(off / f.size * 100);
+            setStatus("送信中: " + f.name + " " + fmtBytes(off) + " / " + fmtBytes(f.size));
+          }
+          dc.send(JSON.stringify({ kind: "done", id: id }));
+          await Promise.race([
+            new Promise(function (r) { ackWaiters[id] = r; }),
+            sleep(15000)
+          ]);
+          setStatus("送りました: " + f.name, "ok"); setBar(100);
+        }
+      } catch (e) { setStatus("送信できませんでした: " + e.message, "err"); }
+      btn.disabled = !(dc && dc.readyState === "open");
+      setRunning(false);
+    }
+
     function renderSend() {
       bodyEl.innerHTML =
         '<section class="stepcard"><p class="step"><span class="stepnum">1</span>送るファイルを選ぶ</p>' +
@@ -899,10 +1051,11 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         '<div class="codelabel">接続コード</div><div class="codebig" data-code>----</div>' +
         '<div class="row" style="margin-top:8px"><button type="button" data-act="copy-code">コードをコピー</button>' +
         '<button type="button" data-act="remake">作り直す</button></div>' +
-        '<p class="note" style="margin-top:10px">相手は「ファイルを受け取る」でこのコードを入れるか、QRコードを読み取ります。返事コードは要りません。</p>' +
+        '<p class="note" style="margin-top:10px">相手はスマホのカメラでQRコードを読むか、「コードを入れてつなぐ」でこの8文字コードを入れます。返事コードは要りません。つながった後は相手からもファイルを受け取れます。</p>' +
         '</div><div class="qrbox" data-qr-code></div></div></section>' +
         '<section class="stepcard"><p class="step"><span class="stepnum">3</span>つながったら送信する</p>' +
-        '<div class="row"><button type="button" class="primary big" data-act="send" disabled>送信する</button></div></section>' +
+        '<div class="row"><button type="button" class="primary big" data-act="send" disabled>送信する</button></div>' +
+        '<p class="note" style="margin-top:10px">接続後は双方向です。相手から届いたファイルは下の「受け取ったファイル」から保存できます。</p></section>' +
         '<details class="fallback" data-fallback><summary>つながらないとき：予備の長いコードで渡す（仲介サーバーなし）</summary>' +
         '<p class="note" style="margin:8px 0">' + WHY_LONG + '</p>' +
         '<div class="row"><button type="button" data-act="offer">予備コードを作る</button></div>' +
@@ -920,22 +1073,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       codeElRef = bodyEl.querySelector("[data-code]");
       qrElRef = bodyEl.querySelector("[data-qr-code]");
       var sendBtn = sendBtnRef;
-      function setFiles(fl) {
-        files = Array.prototype.slice.call(fl || []);
-        list.innerHTML = files.map(function (f) { return "<li>" + esc(f.name) + "（" + fmtBytes(f.size) + "）</li>"; }).join("");
-        if (files.length) setStatus(files.length + " 件のファイルを選んでいます。接続コードを相手に渡してください。");
-      }
-      fileInput.addEventListener("change", function () { setFiles(fileInput.files); });
-      var dropEl = bodyEl.querySelector("[data-drop]");
-      ["dragenter", "dragover"].forEach(function (ev) {
-        dropEl.addEventListener(ev, function (e) { e.preventDefault(); dropEl.classList.add("dragover"); });
-      });
-      ["dragleave", "drop"].forEach(function (ev) {
-        dropEl.addEventListener(ev, function (e) { e.preventDefault(); dropEl.classList.remove("dragover"); });
-      });
-      dropEl.addEventListener("drop", function (e) {
-        if (e.dataTransfer && e.dataTransfer.files.length) setFiles(e.dataTransfer.files);
-      });
+      wireFilePicker(bodyEl.querySelector("[data-drop]"), fileInput, list);
       bodyEl.querySelector('[data-act="copy-code"]').addEventListener("click", function () {
         copyValue(codeElRef.textContent, this);
       });
@@ -944,13 +1082,15 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         closeAll(); setBar(0);
         startHosting(myGen);
       });
-      wireScanner(bodyEl.querySelector('[data-act="scan-answer"]'), bodyEl.querySelector("[data-scanbox]"), function (text) {
+      var onScanAnswer = function (text) {
         var t = String(text).trim().replace(/\s+/g, "");
         if (t.indexOf("MUW1") !== 0) return "返事コード（MUW1…）のQRではありません。相手の返事コードのQRを映してください。";
         answerTa.value = t;
         setStatus("返事コードを読み取りました。「つなぐ」を押してください。", "ok");
         return null;
-      });
+      };
+      wireScanner(bodyEl.querySelector('[data-act="scan-answer"]'), bodyEl.querySelector("[data-scanbox]"), onScanAnswer);
+      wireImageScanner(bodyEl.querySelector('[data-act="scan-answer"]'), onScanAnswer);
       bodyEl.querySelector('[data-act="offer"]').addEventListener("click", async function () {
         try {
           if (typeof RTCPeerConnection === "undefined") throw new Error("この画面ではWebRTCが使えません");
@@ -976,33 +1116,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
           remoteDescSet = true; flushCandidates();
         } catch (e) { setStatus("つなげませんでした: " + e.message, "err"); }
       });
-      sendBtn.addEventListener("click", async function () {
-        if (!dc || dc.readyState !== "open") { setStatus("まだつながっていません。", "err"); return; }
-        if (!files.length) { setStatus("送るファイルを選んでください。", "err"); return; }
-        sendBtn.disabled = true; setRunning(true);
-        try {
-          for (var fi = 0; fi < files.length; fi++) {
-            var f = files[fi], id = "f" + Date.now() + "-" + fi;
-            dc.send(JSON.stringify({ kind: "file", id: id, name: f.name, size: f.size, type: f.type }));
-            var off = 0;
-            while (off < f.size) {
-              if (dead || !dc || dc.readyState !== "open") throw new Error("接続が切れました");
-              while (dc.bufferedAmount > 1048576) await sleep(50);
-              var chunk = await f.slice(off, off + 65536).arrayBuffer();
-              dc.send(chunk); off += chunk.byteLength;
-              setBar(off / f.size * 100);
-              setStatus("送信中: " + f.name + " " + fmtBytes(off) + " / " + fmtBytes(f.size));
-            }
-            dc.send(JSON.stringify({ kind: "done", id: id }));
-            await Promise.race([
-              new Promise(function (r) { ackWaiters[id] = r; }),
-              sleep(15000)
-            ]);
-            setStatus("送りました: " + f.name, "ok"); setBar(100);
-          }
-        } catch (e) { setStatus("送信できませんでした: " + e.message, "err"); }
-        sendBtn.disabled = false; setRunning(false);
-      });
+      sendBtn.addEventListener("click", function () { sendFiles(sendBtn); });
     }
 
     function renderRecv() {
@@ -1012,7 +1126,12 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         '<div class="row" style="margin-top:10px"><button type="button" class="primary big" data-act="connect-code">つなぐ</button>' +
         '<button type="button" data-act="scan-code">カメラでQRを読み取る</button></div>' +
         '<div data-scanbox hidden style="margin-top:10px"></div>' +
-        '<p class="note" style="margin-top:10px">つながると、相手が送ったファイルが下の「受け取ったファイル」に届きます。この画面は開いたままにしてください。</p></section>' +
+        '<p class="note" style="margin-top:10px">カメラがなくても大丈夫です。相手の画面の8文字コードを入れて「つなぐ」を押してください。QRの画像をもらった場合は「QR画像から読み取る」でもつながります。この画面は開いたままにしてください。</p></section>' +
+        '<section class="stepcard"><p class="step"><span class="stepnum">2</span>つながったら、こちらからも送れる</p>' +
+        '<div class="drop" data-drop><p class="note">ここにファイルをドロップしても選べます</p>' +
+        '<input type="file" multiple data-files aria-label="送るファイルを選ぶ"></div><ul data-filelist></ul>' +
+        '<div class="row" style="margin-top:10px"><button type="button" class="primary big" data-act="send" disabled>送信する</button></div>' +
+        '<p class="note" style="margin-top:10px">接続後は双方向です。相手から届いたファイルは下の「受け取ったファイル」から保存できます。</p></section>' +
         '<details class="fallback" data-fallback><summary>つながらないとき：予備の長いコードで渡す（仲介サーバーなし）</summary>' +
         '<p class="note" style="margin:8px 0">' + WHY_LONG + '</p>' +
         '<p class="step">相手の予備コードを受け取る</p>' +
@@ -1024,8 +1143,14 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         '<textarea rows="4" readonly data-answer placeholder="ここに返事コードが出ます"></textarea>' +
         '<div class="row" style="margin-top:8px"><button type="button" data-act="copy-answer">コードをコピー</button></div>' +
         '<div class="qrbox" data-qr-answer><p class="note">返事コードを作ると、ここにQRコードが出ます。</p></div></details>';
-      sendBtnRef = null; codeElRef = null; qrElRef = null;
+      codeElRef = null; qrElRef = null;
+      sendBtnRef = bodyEl.querySelector('[data-act="send"]');
+      if (connected && sendBtnRef) sendBtnRef.disabled = false;
+      wireFilePicker(bodyEl.querySelector("[data-drop]"),
+        bodyEl.querySelector("[data-files]"), bodyEl.querySelector("[data-filelist]"));
+      sendBtnRef.addEventListener("click", function () { sendFiles(sendBtnRef); });
       var codeInput = bodyEl.querySelector("[data-code-input]");
+      if (window.__muWarpJoin) codeInput.value = formatCode(window.__muWarpJoin);
       var offerTa = bodyEl.querySelector("[data-offer]"), answerTa = bodyEl.querySelector("[data-answer]");
       var fallbackEl = bodyEl.querySelector("[data-fallback]");
       codeInput.addEventListener("input", function () {
@@ -1039,7 +1164,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       bodyEl.querySelector('[data-act="connect-code"]').addEventListener("click", function () {
         connectToCode(codeInput.value);
       });
-      wireScanner(bodyEl.querySelector('[data-act="scan-code"]'), bodyEl.querySelector("[data-scanbox]"), function (text) {
+      var onScanCode = function (text) {
         var t = String(text).trim().replace(/\s+/g, "");
         if (t.indexOf("MUW1") === 0) {
           fallbackEl.open = true;
@@ -1052,14 +1177,18 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         codeInput.value = formatCode(c);
         connectToCode(c);
         return null;
-      });
-      wireScanner(bodyEl.querySelector('[data-act="scan-offer"]'), bodyEl.querySelector("[data-scanbox2]"), function (text) {
+      };
+      wireScanner(bodyEl.querySelector('[data-act="scan-code"]'), bodyEl.querySelector("[data-scanbox]"), onScanCode);
+      wireImageScanner(bodyEl.querySelector('[data-act="scan-code"]'), onScanCode);
+      var onScanOffer = function (text) {
         var t = String(text).trim().replace(/\s+/g, "");
         if (t.indexOf("MUW1") !== 0) return "予備コード（MUW1…）のQRではありません。相手の予備コードのQRを映してください。";
         offerTa.value = t;
         setStatus("予備コードを読み取りました。「返事コードを作る」を押してください。", "ok");
         return null;
-      });
+      };
+      wireScanner(bodyEl.querySelector('[data-act="scan-offer"]'), bodyEl.querySelector("[data-scanbox2]"), onScanOffer);
+      wireImageScanner(bodyEl.querySelector('[data-act="scan-offer"]'), onScanOffer);
       bodyEl.querySelector('[data-act="answer"]').addEventListener("click", async function () {
         try {
           if (typeof RTCPeerConnection === "undefined") throw new Error("この画面ではWebRTCが使えません");
@@ -1092,20 +1221,25 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       });
       setBar(0);
       if (role === "send") { renderSend(); startHosting(myGen); }
-      else { renderRecv(); setStatus("相手の接続コードを入れるか、カメラでQRコードを読み取ってください。"); }
+      else { renderRecv(); setStatus("相手の8文字コードを入れるか、カメラ・QR画像でQRコードを読み取ってください。"); }
     }
     box.querySelectorAll("[data-role]").forEach(function (b) {
       b.addEventListener("click", function () { role = b.getAttribute("data-role"); render(); });
     });
     q('[data-act="reset"]').addEventListener("click", function () { files = []; render(); });
     render();
+    if (window.__muWarpJoin) {
+      var joinCode = window.__muWarpJoin;
+      window.__muWarpJoin = null;
+      connectToCode(joinCode);
+    }
     return function () {
       dead = true; gen++; if (scanStop) scanStop(); closeQrOverlay(); closeAll();
       blobUrls.forEach(function (u) { try { URL.revokeObjectURL(u); } catch (e) {} });
     };
   }
 
-  window.__muNativeTools = { mountSpeed: mountSpeed, mountWarp: mountWarp, encodeCode: encodeCode, decodeCode: decodeCode, makeCode: makeCode, normalizeCode: normalizeCode, codeValid: codeValid };
+  window.__muNativeTools = { mountSpeed: mountSpeed, mountWarp: mountWarp, encodeCode: encodeCode, decodeCode: decodeCode, makeCode: makeCode, normalizeCode: normalizeCode, codeValid: codeValid, warpJoinUrl: warpJoinUrl };
 })();
 </script>
 
