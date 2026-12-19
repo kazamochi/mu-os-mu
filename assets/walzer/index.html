@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Walzerスタジオ（統合版DAW・ムーOS移植版）</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, sans-serif; margin: 1rem; padding-bottom: 7.5rem; background: #14161c; color: #e8eaf0; }
+  /* 再生/停止は画面下部に固定。自動スクロールでコード表示に張り付いても
+     いつでも押せる（mochi指摘: 停止するのが苦労する） */
+  #transport {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
+    display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem;
+    padding: .7rem 1rem calc(.7rem + env(safe-area-inset-bottom));
+    background: #1a1f2bee; border-top: 2px solid #333a4a;
+    backdrop-filter: blur(6px);
+  }
+  #transport button { font-size: 1.15rem; padding: .8rem 2rem; }
+  #transport label { margin: 0; }
+  #transportNote { color: #aab3c5; font-size: .85rem; }
+  h1 { font-size: 1.3rem; margin: 0 0 .4rem; }
+  p { color: #aab3c5; margin: .3rem 0; }
+  button { font-size: 1.05rem; padding: .7rem 1.6rem; border-radius: .5rem; border: 0; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  #play { background: #4f7cff; color: #fff; }
+  #stop { background: #333a4a; color: #e8eaf0; }
+  label { display: block; margin-top: 1rem; }
+  input[type=range] { width: min(420px, 90vw); }
+
+  /* 大きな状態表示 */
+  #status {
+    margin: 1rem 0; padding: .9rem 1.1rem; border-radius: .6rem;
+    background: #1d2230; border: 2px solid #333a4a;
+    font-size: 1.15rem; font-weight: 600; white-space: pre-wrap; line-height: 1.5;
+  }
+  #status.loading { border-color: #b58900; }
+  #status.playing { border-color: #2ea043; }
+  #status.error   { border-color: #f85149; background: #2d1a1a; }
+
+  /* 小節・拍カウンター＋レベルメーター */
+  #counter { font-size: 2rem; font-weight: 700; font-variant-numeric: tabular-nums; margin: .6rem 0 .2rem; }
+  #counter small { font-size: 1rem; color: #aab3c5; font-weight: 400; }
+  #meterWrap { height: 18px; background: #232838; border-radius: 9px; overflow: hidden; max-width: 720px; }
+  #meter { height: 100%; width: 0%; background: linear-gradient(90deg, #2ea043, #d29922, #f85149); transition: width 60ms linear; }
+  #meterLabel { color: #aab3c5; font-size: .85rem; margin-top: .25rem; }
+
+  /* 拍タイムライン（各小節のコード直下に埋め込み） */
+  .timeline { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; margin-top: .45rem; }
+  .beatCell {
+    position: relative; height: 44px; border-radius: .35rem; background: #151a26;
+    border: 1px solid #2b3247; color: #6b768c; overflow: hidden;
+  }
+  .beatCell .num { position: absolute; top: 2px; left: 5px; font-weight: 700; font-size: .95rem; }
+  .beatCell .snareTag { position: absolute; bottom: 2px; left: 4px; font-size: .6rem; color: #8a6d1f; }
+  .beatCell .ura {
+    position: absolute; top: 3px; right: 4px; width: 13px; height: 13px; border-radius: 50%;
+    border: 2px solid #3a435e; color: #6b768c; font-size: .55rem; display: grid; place-items: center;
+  }
+  .beatCell .ura::after { content: "裏"; }
+  .beatCell.on { background: #24365f; color: #fff; border-color: #4f7cff; }
+  .beatCell.on .num { color: #fff; }
+  .beatCell.snare.on { background: #5c4710; border-color: #d29922; }
+  .beatCell.snare.on .snareTag { color: #f0c75e; }
+  .beatCell .ura.stab { background: #8957e5; border-color: #c4a6ff; color: #fff; }
+  /* 4拍目末尾の食いゾーン（最後の16分＝小節の93.75%地点から） */
+  .kuiZone {
+    position: absolute; top: 0; right: 0; width: 25%; height: 100%;
+    background: repeating-linear-gradient(45deg, #2e2608 0 5px, #241d05 5px 10px);
+    border-left: 2px dashed #b58900; color: #d29922;
+    font-size: .58rem; font-weight: 700; writing-mode: vertical-rl;
+    display: grid; place-items: center;
+  }
+  .kuiZone.on { background: #b58900; color: #fff; }
+  .playhead {
+    position: absolute; top: -2px; bottom: -2px; width: 3px; margin-left: -1px;
+    background: #fff; border-radius: 2px; box-shadow: 0 0 6px #4f7cff;
+    left: 0%; opacity: 0; pointer-events: none; z-index: 2;
+  }
+  .bar.now .playhead { opacity: 1; }
+  .kuiBanner {
+    margin-top: .4rem; min-height: 1.35em; font-size: .8rem; font-weight: 700;
+    color: #6b768c; border-radius: .3rem; padding: .12rem .35rem;
+  }
+  .kuiBanner.flash { color: #14161c; background: #f0c75e; }
+  /* 食いゾーン・バナーは「伴奏パターンで食う小節を再生中」だけ表示。
+     解析結果の食い判別は .kuiBadge で別に常時表示する */
+  #chartWrap.hideKui .kuiZone, #chartWrap.hideKui .kuiBanner { display: none; }
+  /* 裏打ち（スネア/スタブ）表示も伴奏パターンの演出。元音源モードでは出さない */
+  #chartWrap.hidePattern .snareTag, #chartWrap.hidePattern .ura { display: none; }
+  #chartWrap.hidePattern .beatCell.snare.on { background: #24365f; border-color: #4f7cff; }
+  .kuiBadge { margin-top: .4rem; font-size: .75rem; font-weight: 700; border-radius: .3rem; padding: .15rem .4rem; background: #232838; color: #aab3c5; }
+  .kuiBadge.kui { background: #2e2608; color: #f0c75e; border: 1px solid #b58900; }
+
+  /* コードチャート */
+  #chartWrap { position: relative; max-width: 980px; margin-top: 1rem; }
+  #chart { display: grid; grid-template-columns: repeat(4, 1fr); gap: .6rem; }
+  @media (max-width: 640px) { #chart { grid-template-columns: repeat(2, 1fr); } }
+  .bar {
+    background: #1a1f2b; border: 2px solid #2b3247; border-radius: .6rem;
+    padding: .55rem .6rem .65rem; position: relative; overflow: hidden;
+    /* 一曲通し（100小節超）でも画面外カードの描画を省く */
+    content-visibility: auto; contain-intrinsic-size: auto 185px;
+    /* 自動スクロール時に下部固定バーへ隠れない */
+    scroll-margin-bottom: 8.5rem; scroll-margin-top: 1rem;
+  }
+  .bar { transition: border-color .12s, background .12s, transform .12s; }
+  .bar.now { border-color: #4f7cff; background: #1e2740; box-shadow: 0 0 0 2px #4f7cff55, 0 6px 18px #0008; transform: translateY(-2px); }
+  .bar .barNo {
+    display: inline-block; font-size: .8rem; font-weight: 700; color: #aab3c5;
+    background: #232838; border-radius: 999px; padding: .08rem .55rem; margin-bottom: .4rem;
+  }
+  .bar.now .barNo { background: #4f7cff; color: #fff; }
+  .chords { display: flex; gap: .45rem; }
+  .chord {
+    flex: 1; text-align: center; padding: .55rem .1rem; border-radius: .45rem;
+    background: #232838; font-size: 1.3rem; font-weight: 800; color: #c9d1e0;
+    border: 2px solid transparent;
+  }
+  .chord small { display: block; font-size: .68rem; font-weight: 400; color: #6b768c; margin-top: .15rem; }
+  .chord.now { background: #4f7cff; color: #fff; border-color: #9db8ff; }
+  .chord.now small { color: #dbe6ff; }
+  .chord.kui { background: #b58900; color: #fff; border-color: #f0c75e; }
+  /* 編集（DAW化）: コードをクリックで選択、編集パネルで直す */
+  .chord { cursor: pointer; }
+  .chord:hover { border-color: #4f7cff88; }
+  .chord.selected { border-color: #f0c75e; box-shadow: 0 0 0 2px #f0c75e66; }
+  .bar.selected { border-color: #b58900; }
+  .barTools { display: inline-flex; gap: .3rem; margin-left: .5rem; vertical-align: middle; }
+  .barToolBtn { font-size: .72rem; padding: .18rem .5rem; background: #232838; color: #aab3c5; border: 1px solid #333a4a; }
+  .barToolBtn:hover { color: #fff; border-color: #4f7cff; }
+  .barToolBtn:disabled { opacity: .35; }
+  #editBox select { padding: .5rem; font-size: 1rem; }
+  #editBox .editRow { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .8rem; margin-top: .5rem; }
+  #editBox .editBtn { font-size: .95rem; padding: .55rem 1rem; background: #333a4a; color: #e8eaf0; }
+  #editSelected { font-weight: 700; }
+  #undoBtn, #redoBtn { font-size: .95rem; padding: .55rem 1rem; background: #333a4a; color: #e8eaf0; }
+  /* 小節内の進行バー */
+  .barProgress { position: absolute; left: 0; bottom: 0; height: 5px; width: 0%; background: #4f7cff; }
+  .legend { color: #6b768c; font-size: .85rem; margin-top: .7rem; line-height: 1.6; }
+
+  /* ステム個別試聴（ソロ/ミュート/すぐ聴く/WAV保存） */
+  .stemRow { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; padding: .4rem 0; border-top: 1px solid #333a4a; }
+  .stemRow:first-child { border-top: 0; }
+  .stemRow .stemName { min-width: 8.5rem; font-weight: 700; }
+  .stemRow.silent .stemName { color: #6b768c; }
+  .stemBtn { font-size: .9rem; padding: .4rem .8rem; background: #333a4a; color: #e8eaf0; }
+  .stemBtn.soloOn { background: #b58900; color: #fff; }
+  .stemBtn.muteOn { background: #f85149; color: #fff; }
+  .stemBtn.listen { background: #2ea043; color: #fff; }
+
+  /* DAWブラッシュアップ: ミキサー/ドラム/範囲/移調/自動保存 */
+  .mixerRow{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem .7rem;padding:.35rem 0;border-top:1px solid #333a4a}
+  .mixerRow .tname{min-width:7.5rem;font-weight:700}
+  .mixerRow input[type=range]{width:130px}
+  .mixerBtn{font-size:.85rem;padding:.35rem .7rem;background:#333a4a;color:#e8eaf0}
+  .mixerBtn.muteOn{background:#f85149;color:#fff}.mixerBtn.soloOn{background:#b58900;color:#fff}
+  .drumGrid{display:grid;grid-template-columns:5.5rem repeat(16,1fr);gap:3px;align-items:center;margin-top:.4rem}
+  .drumStep{padding:.45rem 0;font-size:.7rem;background:#232838;color:#6b768c;border:1px solid #333a4a;border-radius:.3rem}
+  .drumStep.beatHead{border-color:#4f7cff88;color:#aab3c5}
+  .drumStep.on{background:#4f7cff;color:#fff}
+  .drumStep.on.snareStep{background:#b58900}
+  #dawBox .editRow{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .8rem;margin-top:.6rem}
+  #dawBox .editBtn{font-size:.95rem;padding:.55rem 1rem;background:#333a4a;color:#e8eaf0}
+  #dawBox input[type=number]{width:5rem;padding:.4rem}
+  #stemBox .stemFooter { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: .6rem; }
+  /* ピアノロール（メロディ） */
+  .rollGrid{display:grid;grid-template-columns:3.2rem repeat(16,1fr);gap:2px;align-items:center;margin-top:.4rem}
+  .rollLabel{font-size:.72rem;color:#aab3c5;text-align:right;padding-right:.35rem;font-variant-numeric:tabular-nums}
+  .rollLabel.black{color:#6b768c}
+  .rollCell{padding:.34rem 0;font-size:.6rem;background:#232838;color:#4a5468;border:1px solid #2b3247;border-radius:.25rem;cursor:pointer}
+  .rollCell.blackRow{background:#171c28}
+  .rollCell.beatHead{border-color:#4f7cff66}
+  .rollCell.on{background:#2ea043;color:#fff;border-color:#7ee787}
+  .rollCell.tail{background:#1d4d2a;color:#7ee787}
+  #melodyBox .editRow{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .8rem;margin-top:.6rem}
+  #melodyBox .editBtn{font-size:.95rem;padding:.55rem 1rem;background:#333a4a;color:#e8eaf0}
+  #melodyBox input[type=range]{width:150px}
+</style>
+</head>
+<body>
+<h1>Walzerスタジオ（統合版DAW）</h1>
+<p><strong>ムーOS移植版です。</strong>統合版DAW（アルバム39曲・コード編集・ミキサー／ドラム／メロディ・
+MIDI／Walzer形式書き出し・音声解析）をこのウィンドウの中にそのまま入れました。
+本物のRust/WASMエンジン（walzerjs 0.2.0）で再生します。</p>
+<p style="font-size:.9rem">正直な限界: エンジン本体（WASM＋Worklet）は同梱していますが、楽器サンプルと
+解析モデル（BTC／Demucs）は再生・解析のときにネットから取得します。AudioWorkletが使えない環境では
+簡易シンセ再生（デフォルト曲は事前描画mp3）に自動で切り替わり、その旨を画面に表示します。
+ミキサー／ドラム／メロディ／エフェクト／スウィングは簡易シンセ再生とMIDI書き出しに反映され、
+本物エンジン再生には未反映です。</p>
+<section id="libraryBox" style="background:#1a1f2b;border:1px solid #2b3247;border-radius:.6rem;padding:1rem;margin:1rem 0;max-width:980px">
+<h2 style="font-size:1.05rem;margin:.1rem 0 .6rem">アルバム（旧Walzerスタジオから移行）</h2>
+<div id="albumButtons" style="display:flex;flex-wrap:wrap;gap:.45rem"></div>
+<p id="albumSub" style="font-size:.9rem"></p>
+<div id="librarySongs" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:.5rem;margin-top:.6rem"></div>
+<p id="libraryInfo" style="font-size:.9rem;line-height:1.7"></p>
+<small style="color:#aab3c5">曲を選ぶと進行・BPM・強度を読み込みます（再生は▶ボタン）。
+旧Spaceの専用パターンコード（Strudel風記法）は本物エンジンでそのまま実行できないため、データとして保存のみで、
+伴奏はこちらのパターン（食い・裏打ちは下の演出設定に従います）で鳴ります。旧SpaceのDAWレーン表示・スタイル・ガチャは未移行です。</small>
+</section>
+<p style="font-size:.9rem"><strong>食い・裏打ちについて:</strong> 食い（次コードの先取り）と裏打ちは、解析で見つけたものではなく<strong>伴奏パターンの演出</strong>です。
+音声ファイルを解析した場合は、原曲で実際に食っているかを小節ごとに判別してカードに表示し、伴奏の食いはその判別結果に基づいて入れます（全小節には入れません）。
+判別はBPM・拍位置の推定に依存するため、外れることもあります。</p>
+<section id="importBox" style="background:#1a1f2b;border:1px solid #2b3247;border-radius:.6rem;padding:1rem;margin:1rem 0;max-width:980px">
+<h2 style="font-size:1.05rem;margin:.1rem 0 .6rem">曲を取り込む（BTCモデル解析）</h2>
+<p style="font-size:.9rem">手元の音声ファイル（mp3/wav/m4a（AAC）等）を読み込んで、BTCコード認識モデル（初回のみ約13MB取得）で<strong>一曲通して</strong>コード解析します（小節数の上限なし）。失敗時は自前の簡易解析に切り替わります。コード進行テキストの貼り付けでも取り込めます。※ALAC（Appleロスレス）のm4aはブラウザでデコードできません。長い曲ほど解析時間とメモリを使います（進捗は画面に表示されます）。</p>
+<p style="font-size:.8rem;color:#aab3c5">BTCモデルの重みは学習データ（CC BY-NC-SA）由来でライセンスが不透明なため、個人利用・非商用の範囲で使ってください。</p>
+<label style="background:#232838;border-radius:.5rem;padding:.7rem .9rem">
+<input id="useDemucs" type="checkbox" checked>
+<strong>ステム分離してから解析する（Demucs）</strong><br>
+<small style="color:#aab3c5">曲をドラム／ベース／その他／ボーカルに分解し、「その他＋ベース」でコード解析します（ドラムとボーカルが邪魔しなくなる分、精度が上がります）。
+初回のみモデル約176MBを取得し、分離には曲の長さに応じて時間がかかります（長い曲ほど長くかかります）。
+Demucsの重みも研究用データ由来でライセンスが不透明なため、個人利用・非商用の範囲で使ってください。
+分離に失敗した場合は、分離なし解析に自動で切り替わります。</small></label>
+<label>音声ファイルからコード解析<br><input id="audioFile" type="file" accept="audio/*,.m4a,.mp3,.wav,.ogg,.flac,.aac"></label>
+<div id="stemBox" style="display:none;margin-top:.8rem;background:#232838;border-radius:.5rem;padding:.7rem .9rem">
+<strong>分解したステム（個別に聴く・保存する）</strong>
+<div id="stemRows" style="margin-top:.4rem"></div>
+<div class="stemFooter">
+<button id="stemPlayAllBtn" type="button" class="stemBtn listen">▶ 全ステム再生</button>
+<button id="stemMixDownloadBtn" type="button" class="stemBtn">いま鳴る組み合わせをWAV保存</button>
+</div>
+<small style="color:#aab3c5">「▶聴く」で解析後すぐそのステムだけ再生します（元音源モードに自動で切り替わります）。
+ソロ＝そのステムだけ／ミュート＝そのステムを消す（再生中にも切替可。例: ボーカルをミュートすればカラオケ版）。
+WAV保存は16bit/44.1kHzステレオで、長い曲ほどファイルが大きくなります（271秒で約48MB）。</small>
+</div>
+<div id="compareBox" style="display:none;margin-top:.8rem;font-size:.9rem;line-height:1.7"></div>
+<label>コード進行テキスト（例: | Am7 Dm7 | G7 Cmaj7 | ／小節番号付きコピペも可）<br>
+<textarea id="chordText" rows="4" style="width:min(720px,92vw)" placeholder="| Am7 Dm7 | G7 Cmaj7 | Fmaj7 Bm7b5 | E7 Am7 |"></textarea></label>
+<button id="importTextBtn" type="button">テキストを取り込む</button>
+<label>BPM <input id="bpmInput" type="number" min="40" max="240" value="112" style="width:6rem;padding:.4rem"></label>
+<label>楽器 <select id="instrument" style="padding:.45rem">
+<option value="keys">keys（エレピ系）</option><option value="piano">piano</option>
+<option value="pad">pad（ストリングス系）</option><option value="sawtooth">sawtooth</option>
+<option value="square">square</option><option value="triangle">triangle</option><option value="sine">sine</option>
+</select></label>
+<p id="songInfo" style="font-weight:600"></p>
+<div id="exportBox" style="margin-top:.8rem;background:#232838;border-radius:.5rem;padding:.7rem .9rem">
+<strong>書き出し（解析結果を持ち出す）</strong>
+<div style="display:flex;flex-wrap:wrap;gap:.45rem;margin-top:.5rem">
+<button id="exportMidiBtn" type="button" class="stemBtn listen">MIDI保存（.mid）</button>
+<button id="exportWalzerBtn" type="button" class="stemBtn">Walzer形式で保存（.json）</button>
+<label style="margin:0">Walzer形式を読み込む
+<input id="importWalzerFile" type="file" accept=".json,application/json"></label>
+</div>
+<small style="color:#aab3c5">MIDIはCubase等で開ける標準形式（コード／ベース／ドラムの3トラック＋テンポ・拍子・小節マーカー）。
+食い判別を反映し、食ってる小節は次コードが前倒しで入ります。ベースは、ステム分離できていればベースステムから音高推定した実音寄り、
+無ければコードのルート音パターンです。ドラムと裏打ちスタブは伴奏パターンの演出で、原曲の採譜ではありません。
+Walzer形式（JSON）はコード進行＋食い判別＋BPMの保存用で、読み込むとこのページでそのまま伴奏再生できます
+（音声・ステム自体は含まれません）。どちらも現在の食いパターン設定（判別結果に従う／全小節ON／OFF）で書き出します。</small>
+</div>
+</section>
+
+<div id="status">未再生。▶再生を押すとエンジンとサンプルを読み込みます。</div>
+
+<div id="transport">
+<button id="play">▶ 再生</button>
+<button id="stop" disabled>■ 停止</button>
+<label><input id="autoScroll" type="checkbox" checked> 再生位置へ自動スクロール</label>
+<span id="transportNote">スペースキーでも再生/停止できます</span>
+</div>
+<div style="margin-top:1rem">
+  再生モード:
+  <label style="display:inline-block;margin:0 .8rem 0 .4rem"><input type="radio" name="playMode" value="accomp" checked> 伴奏再生（解析した進行を鳴らす）</label>
+  <label style="display:inline-block;margin:0"><input type="radio" name="playMode" value="original"> 元音源再生（元の曲を流して進行を追う）</label>
+</div>
+<p id="originalInfo" style="font-size:.9rem">元音源: なし（音声ファイルを解析すると、元の曲を流しながら進行を追えます）</p>
+<label>元音源のずれ調整（秒） <input id="offsetInput" type="number" step="0.1" min="-30" max="30" value="0" style="width:6rem;padding:.4rem">
+<small style="color:#aab3c5">+でチャート表示を進めます。イントロ等で小節頭がずれる時に合わせてください</small></label>
+<div style="margin-top:1rem">
+  伴奏の食いパターン:
+  <label style="display:inline-block;margin:0 .8rem 0 .4rem"><input type="radio" name="kuiMode" value="detected" checked> 判別結果に従う（原曲で食ってる小節だけ）</label>
+  <label style="display:inline-block;margin:0 .8rem 0 0"><input type="radio" name="kuiMode" value="on"> 全小節ON（演出）</label>
+  <label style="display:inline-block;margin:0"><input type="radio" name="kuiMode" value="off"> OFF</label>
+  <small style="color:#aab3c5">※食いは解析結果そのものではなく伴奏の演出です。判別が無い曲（テキスト取り込み等）では「判別結果に従う」は食いなしになります</small>
+</div>
+<label>強度（intensity）: <span id="ival">0.70</span>（0.50以上で裏打ちスタブが入ります）<br>
+<input id="intensity" type="range" min="0" max="1" step="0.01" value="0.7"></label>
+
+<section id="editBox" style="background:#1a1f2b;border:1px solid #b58900;border-radius:.6rem;padding:1rem;margin:1rem 0;max-width:980px">
+<h2 style="font-size:1.05rem;margin:.1rem 0 .4rem">編集（コードを直す・小節をいじる）</h2>
+<p style="font-size:.9rem">小節カードの<strong>コードをクリック</strong>すると選択され、ここでルート・種類・ベース音を変えられます（半小節ごと。1コードだけの小節は後半を変えると2コードになります）。
+小節の追加・複製・削除は各カード右上のボタンか、下のボタンでできます。編集は伴奏再生・MIDI・Walzer形式書き出しにそのまま反映されます。
+編集した小節まわりの食い判別は、原曲の判別でなくなるため消えます。小節数を変えると元音源・ステムとの位置対応はずれます。</p>
+<div class="editRow">
+<span id="editSelected">選択中: –</span>
+<label style="margin:0">ルート <select id="editRoot"></select></label>
+<label style="margin:0">種類 <select id="editQuality"></select></label>
+<label style="margin:0">ベース音 <select id="editBass"></select></label>
+</div>
+<div class="editRow">
+<button id="editInsertBtn" type="button" class="editBtn">選択小節の後ろに追加</button>
+<button id="editDuplicateBtn" type="button" class="editBtn">選択小節を複製</button>
+<button id="editDeleteBtn" type="button" class="editBtn">選択小節を削除</button>
+<button id="editMoveLeftBtn" type="button" class="editBtn">◀ 小節を前へ</button>
+<button id="editMoveRightBtn" type="button" class="editBtn">小節を後ろへ ▶</button>
+<button id="undoBtn" type="button" disabled>↩ 元に戻す</button>
+<button id="redoBtn" type="button" disabled>↪ やり直す</button>
+<small style="color:#aab3c5">Ctrl+Z / Ctrl+Shift+Z でも可</small>
+</div>
+</section>
+
+
+<section id="dawBox" style="background:#1a1f2b;border:1px solid #4f7cff;border-radius:.6rem;padding:1rem;margin:1rem 0;max-width:980px">
+<h2 style="font-size:1.05rem;margin:.1rem 0 .4rem">ミキサー・ドラム・移調・範囲コピペ（DAW化）</h2>
+<p style="font-size:.9rem"><strong>正直な限界:</strong> ミキサーとドラムパターンは<strong>簡易シンセ再生とMIDI書き出し</strong>に反映されます。
+本物エンジン（walzerjs）再生には現状反映されません（エンジンにトラック別ゲイン／パターン差し替えの口が無いため）。
+移調・範囲コピペは進行そのものを変えるので、どの再生でも反映されます。</p>
+<h3 style="font-size:.95rem;margin:.8rem 0 .2rem">トラック別ミキサー（音量・パン・ミュート/ソロ）</h3>
+<div id="mixerRows"></div>
+<h3 style="font-size:.95rem;margin:.9rem 0 .2rem">ドラムパターン編集（16ステップ、クリックでON/OFF。2・4拍目のスネア＝裏打ち）</h3>
+<div id="drumGrid" class="drumGrid"></div>
+<div class="editRow">
+<button id="drumResetBtn" type="button" class="editBtn">ドラムを既定に戻す</button>
+<small style="color:#aab3c5">既定: キック0/1.75/2.5拍、スネア1/3/3.75拍、ハット8分（3.5拍オープン）</small>
+</div>
+<div class="editRow">
+<strong>移調:</strong>
+<button id="transposeDownBtn" type="button" class="editBtn">−1半音</button>
+<button id="transposeUpBtn" type="button" class="editBtn">＋1半音</button>
+<small style="color:#aab3c5">全コードを移調します（食い判別バッジは消えます。Undo可）</small>
+</div>
+<div class="editRow">
+<strong>範囲:</strong>
+<label style="margin:0"><input id="rangeStart" type="number" min="1" value="1"> 小節目〜</label>
+<label style="margin:0"><input id="rangeEnd" type="number" min="1" value="2"> 小節目</label>
+<button id="rangeCopyBtn" type="button" class="editBtn">範囲をコピー</button>
+<button id="rangePasteBtn" type="button" class="editBtn" disabled>選択小節の後ろに貼り付け</button>
+<button id="rangeDeleteBtn" type="button" class="editBtn">範囲を削除</button>
+<span id="rangeInfo" style="color:#aab3c5;font-size:.9rem"></span>
+</div>
+<div class="editRow">
+<strong>自動保存:</strong> <span id="autosaveInfo" style="color:#aab3c5;font-size:.9rem">編集・取り込みのたびにこのブラウザへ保存し、次回開いた時に復元します（音声・ステムは含みません）</span>
+<button id="autosaveClearBtn" type="button" class="editBtn">自動保存を消す</button>
+</div>
+</section>
+
+<section id="melodyBox" style="background:#1a1f2b;border:1px solid #2ea043;border-radius:.6rem;padding:1rem;margin:1rem 0;max-width:980px">
+<h2 style="font-size:1.05rem;margin:.1rem 0 .4rem">メロディ・ピアノロール＋エフェクト＋スウィング</h2>
+<p style="font-size:.9rem">選択中の小節（コードカードをクリックで切替）に、16ステップ×C4〜B5でメロディを置けます。セルをクリックで置く／消す（置いた音はその場で鳴ります）。
+メロディは<strong>簡易シンセ再生とMIDI書き出し（メロディトラック）</strong>に反映され、ミキサーの「メロディ」で音量・パン・ミュート/ソロも効きます。
+小節の追加・複製・削除・移動・範囲コピペ・移調にも追従します（移調でC4〜B5の外へ出た音は消えます）。
+<strong>本物エンジン再生にはメロディ・エフェクト・スウィングは未反映</strong>です（エンジンに差し替えの口が無いため）。</p>
+<div class="editRow">
+<strong id="rollTitle">ピアノロール: 1小節目</strong>
+<label style="margin:0">音の長さ <select id="rollLength" style="padding:.45rem">
+<option value="1">16分</option><option value="2" selected>8分</option>
+<option value="4">4分</option><option value="8">2分</option></select></label>
+<button id="rollPrevBtn" type="button" class="editBtn">◀ 前の小節</button>
+<button id="rollNextBtn" type="button" class="editBtn">次の小節 ▶</button>
+<button id="rollClearBarBtn" type="button" class="editBtn">この小節のメロディを消す</button>
+<button id="rollClearAllBtn" type="button" class="editBtn">メロディ全消去</button>
+<span id="rollInfo" style="color:#aab3c5;font-size:.9rem"></span>
+</div>
+<div id="rollGrid" class="rollGrid"></div>
+<div class="editRow">
+<strong>エフェクト（簡易シンセのみ）:</strong>
+<label style="margin:0">リバーブ <input id="fxReverb" type="range" min="0" max="1" step="0.01" value="0.25"> <span id="fxReverbVal">0.25</span></label>
+<label style="margin:0">ディレイ（付点8分） <input id="fxDelay" type="range" min="0" max="1" step="0.01" value="0"> <span id="fxDelayVal">0.00</span></label>
+</div>
+<div class="editRow">
+<strong>スウィング:</strong>
+<label style="margin:0"><input id="swingRange" type="range" min="0" max="1" step="0.01" value="0"> <span id="swingVal">0.00</span></label>
+<small style="color:#aab3c5">8分裏（ドラム/スタブ/ベース/メロディ）を遅らせます。1.00で三連符の裏。コードチェンジと食いは動かしません。簡易シンセとMIDIに反映。</small>
+</div>
+<div class="editRow">
+<strong>タップテンポ:</strong>
+<button id="tapBtn" type="button" class="editBtn">♪ タップ</button>
+<span id="tapInfo" style="color:#aab3c5;font-size:.9rem">曲に合わせて数回叩くとBPM欄に入ります（2秒空くと数え直し）</span>
+</div>
+</section>
+
+<div id="counter">小節 – / 8　拍 – <small>ループ 0回目</small></div>
+<div id="meterWrap"><div id="meter"></div></div>
+<div id="meterLabel">出力レベル（analyser）: 音が出ていればここが動きます</div>
+
+<div id="chartWrap" class="hideKui hidePattern"><div id="chart"></div></div>
+<p class="legend">
+  各小節のコード直下が拍タイムライン（1〜4拍、白線＝いまの位置）／青＝いまのコード・拍／
+  カード下のバッジ＝原曲の食い判別（解析結果。BPM・拍位置の推定に依存し外れることもあります）／
+  伴奏再生中だけ: 2・4拍目の黄＝裏打ちスネア、各拍右上の「裏」丸＝裏打ちスタブ（伴奏パターンの演出）／
+  伴奏で食う小節の再生中だけ: 4拍目末尾の斜線ゾーン＝食い（次小節頭が黄に光る）／
+  コードをクリックすると編集用に選択されます（上の編集パネルで直せます）／
+  小節カードのコード以外をクリックするとその小節へ移動します（元音源／シンセ再生時）
+</p>
+
+<script src="bundle.js" defer></script>
+</body>
+</html>
